@@ -34,6 +34,8 @@ void precondition(MatrixXx& r, MatrixXx& diag, double& e);
 
 void sortEigenpairs(VectorXd& eigenvalues, MatrixXd& eigenvectors, double shift);
 
+void sortEigenpairsAbs(VectorXd& eigenvalues, MatrixXd& eigenvectors);
+
 vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag,
                 int maxCopies, double tol, int& numIter, bool print, double shift);
 
