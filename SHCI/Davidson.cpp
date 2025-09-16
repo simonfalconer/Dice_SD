@@ -149,6 +149,45 @@ void sortEigenpairs(VectorXd& eigenvalues, MatrixXd& eigenvectors, double shift)
 
 
 //=============================================================================
+void sortEigenpairsAbs(VectorXd& eigenvalues, MatrixXd& eigenvectors) {
+//-----------------------------------------------------------------------------
+    /*!
+    Sorts eigenpairs with respect to the absolute values of their eigenvalues (lambda) such that:
+    |lambda[0]| < |lambda[1]| < |lambda[2]| < ...
+
+    :Inputs:
+
+        VectorXd& eigenvalues:
+            Eigenvalues to be sorted (lambda)
+        MatrixXd& eigenvectors:
+            Eigenvectors to be sorted
+    */
+//-----------------------------------------------------------------------------
+    int n = eigenvalues.size();
+
+    vector<int> indices(n);
+    for (int i = 0; i < n; i++) indices[i] = i;
+
+    sort(indices.begin(), indices.end(), [&](int a, int b) {
+        return fabs(eigenvalues[a]) < fabs(eigenvalues[b]);
+    });
+
+    VectorXd sortedVals(n);
+    for (int i = 0; i < n; i++) {
+        sortedVals[i] = eigenvalues[indices[i]];
+    }
+    MatrixXd sortedVecs(eigenvectors.rows(), n);
+    for (int i = 0; i < n; i++) {
+        sortedVecs.col(i) = eigenvectors.col(indices[i]);
+    }
+
+    eigenvalues = sortedVals;
+    eigenvectors = sortedVecs;
+} // end sortEigenpairsAbs
+
+
+
+//=============================================================================
 vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, int maxCopies, double tol, int& numIter, bool print, double shift) {
 //-----------------------------------------------------------------------------
     /*!
@@ -291,30 +330,33 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
 
 
     if (commrank == 0) {
-      MatrixXx hsubspace(bsize, bsize);hsubspace.setZero(bsize, bsize);
+      MatrixXx Amat(bsize, bsize);Amat.setZero(bsize, bsize);
+      MatrixXx Bmat(bsize, bsize);Bmat.setZero(bsize, bsize);
       for (int i=0; i<bsize; i++)
         for (int j=i; j<bsize; j++) {
-          hsubspace(i,j) = b.col(i).dot(sigma.col(j));
-#ifdef Complex
-          hsubspace(j,i) = conj(hsubspace(i,j));
-#else
-          hsubspace(j,i) = hsubspace(i,j);
-#endif
+          Amat(i,j) = (sigma.col(i) - shift*b.col(i)).dot(sigma.col(j) - shift*b.col(j));
+          Amat(j,i) = Amat(i,j);
+          Bmat(i,j) = (sigma.col(i) - shift*b.col(i)).dot(b.col(j));
+          Bmat(j,i) = Bmat(i,j);
       }
-      SelfAdjointEigenSolver<MatrixXx> eigensolver(hsubspace);
-      if (eigensolver.info() != Success) {
+      
+      Eigen::GeneralizedSelfAdjointEigenSolver<MatrixXx> eigensolver_harmonic(Amat,Bmat);
+      if (eigensolver_harmonic.info() != Success) {
         pout << "Eigenvalue solver unsuccessful."<<endl;
-        pout << hsubspace<<endl;
         abort();
       }
 
-      VectorXd eigenvalues = eigensolver.eigenvalues();
-      MatrixXd eigenvectors = eigensolver.eigenvectors();
-      sortEigenpairs(eigenvalues, eigenvectors, shift);
+      VectorXd eigenvalues = eigensolver_harmonic.eigenvalues();
+      MatrixXd eigenvectors_harmonic = eigensolver_harmonic.eigenvectors().colwise().normalized();
+      sortEigenpairsAbs(eigenvalues,eigenvectors_harmonic);
 
-      b.block(0,0,b.rows(), bsize) = b.block(0,0,b.rows(), bsize)*eigenvectors;
-      sigma.block(0,0,b.rows(), bsize) = sigma.block(0,0,b.rows(), bsize)*eigenvectors;
+      MatrixXd C_normalize = (b.block(0,0,b.rows(), bsize)*eigenvectors_harmonic).colwise().norm().cwiseInverse().asDiagonal();
 
+      b.block(0,0,b.rows(), bsize) = b.block(0,0,b.rows(), bsize)*eigenvectors_harmonic*C_normalize;
+      sigma.block(0,0,b.rows(), bsize) = sigma.block(0,0,b.rows(), bsize)*eigenvectors_harmonic*C_normalize;
+
+      eigenvalues = (b.block(0,0,b.rows(), bsize).transpose()*sigma.block(0,0,b.rows(), bsize)).diagonal();
+      
       ei = eigenvalues[convergedRoot];
       for (int i=0; i<convergedRoot; i++) {
         r = sigma.col(i) - eigenvalues[i]*b.col(i);
@@ -337,7 +379,7 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
       }
       numIter++;
 
-      if (hsubspace.rows() == b.rows()) {
+      if (Amat.rows() == b.rows()) {
         //all root are available
         for (int i=0; i<x0.size(); i++) {
           x0[i] = b.col(i);
