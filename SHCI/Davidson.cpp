@@ -179,12 +179,16 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
             BM_description
     */
 //-----------------------------------------------------------------------------
+  VectorXd eigenvalues;
+  double max_error;
+
   std::vector<double> eroots;
 
   CItype* bcol, *sigmacol;
   AllocateSHM(x0, bcol, sigmacol);
 
   int nroots = x0.size();
+  VectorXd error(nroots);
   MatrixXx b;
   if (commrank == 0)
     b=MatrixXx::Zero(x0[0].rows(), maxCopies);
@@ -227,8 +231,8 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
 
   int sigmaSize=0, bsize = x0.size();
   MatrixXx r;
-  if (commrank == 0) {r=MatrixXx::Zero(x0[0].rows(),1);}
-  int convergedRoot = 0;
+  if (commrank == 0) {r=MatrixXx::Zero(x0[0].rows(),maxCopies);}
+  int nconvergedRoots = 0;
 
   //int iter = 0;
   numIter = 0;
@@ -308,32 +312,29 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
         abort();
       }
 
-      VectorXd eigenvalues = eigensolver.eigenvalues();
+      eigenvalues = eigensolver.eigenvalues();
       MatrixXd eigenvectors = eigensolver.eigenvectors();
       sortEigenpairs(eigenvalues, eigenvectors, shift);
 
       b.block(0,0,b.rows(), bsize) = b.block(0,0,b.rows(), bsize)*eigenvectors;
       sigma.block(0,0,b.rows(), bsize) = sigma.block(0,0,b.rows(), bsize)*eigenvectors;
 
-      ei = eigenvalues[convergedRoot];
-      for (int i=0; i<convergedRoot; i++) {
-        r = sigma.col(i) - eigenvalues[i]*b.col(i);
-        double error = r.norm();
-        if (error > tol) {
-          convergedRoot = i;
-          if (print) pout << "going back to converged root "<<i<<endl;
-          continue;
-        }
+      for (int i=0; i<nroots; i++) {r.col(i) = sigma.col(i) - eigenvalues[i]*b.col(i);}
+      nconvergedRoots = 0;
+      max_error = 0.0;
+      for (int i=0; i<nroots; i++) {
+        error[i] = r.col(i).norm();
+        if (error[i] < tol) {nconvergedRoots++;}
+	if (error[i] > max_error) {max_error = error[i];}
       }
 
 
-      r = sigma.col(convergedRoot) - ei*b.col(convergedRoot);
-      double error = r.norm();
-      //if (numIter == 0)
-      //if (print ) pout << str(boost::format("#niter:%3d root:%3d -> Energy : %18.10g  \n") %(numIter) % (convergedRoot-1) % ei );
+
       if (print) {
         if (numIter == 0) printf("nIter  Root               Energy                Error\n");
-        if (commrank == 0) printf ("%5i  %4i   %18.10g   %18.10g  %10.2f\n", numIter, convergedRoot, ei, error, (getTime()-startofCalc));
+        for (int i=0; i<nroots; i++) {
+	  if (commrank == 0) printf ("%5i  %4i   %18.10g   %18.10g  %10.2f\n", numIter, i, eigenvalues[i], error[i], (getTime()-startofCalc));
+        }
       }
       numIter++;
 
@@ -349,17 +350,15 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
         //return eroots;
       }
 
-      if (error < tol || numIter >800*x0.size()) {
+      if (max_error < tol || numIter >800*x0.size()) {
         if (numIter >2000*x0.size()) {
-          pout << str(boost::format("Davidson calculation did not converge for root %3d, #iter %5d\n") % (convergedRoot+1) % (numIter) );
+          pout << str(boost::format("Davidson calculation did not converge, #iter %5d\n") % (numIter) );
           exit(0);
           continueOrReturn = 2;
           //return eroots;
         }
-        convergedRoot++;
-        if(print) pout << str(boost::format("#niter:%3d root:%3d -> Energy : %18.10g  \n") %(numIter) % (convergedRoot-1) % ei );
-        if (convergedRoot == nroots) {
-          for (int i=0; i<convergedRoot; i++) {
+        if (nconvergedRoots == nroots) {
+          for (int i=0; i<nconvergedRoots; i++) {
             x0[i] = b.col(i);
             eroots.push_back(eigenvalues[i]);
           }
@@ -378,45 +377,46 @@ vector<double> davidsonShifted(Hmult2& H, vector<MatrixXx>& x0, MatrixXx& diag, 
       if (continueOrReturn == 2) return eroots;
 
       if (commrank == 0) {
-        precondition(r,diag,ei);
-        for (int i=0; i<bsize; i++)
-          r = r - (b.col(i).adjoint()*r)(0,0)*b.col(i)/(b.col(i).adjoint()*b.col(i));
-        if (r.norm() < 1e-10) {
-            // if preconditioned r is in the subspace
-            // try adding random vectors
-            bool success = false;
-            for (int attempt = 0; attempt < 3 && !success; attempt++) {
-                r.setRandom();
-                for (int i = 0; i < bsize; i++)
-                    r = r - (b.col(i).adjoint() * r)(0, 0) * b.col(i) /
-                                (b.col(i).adjoint() * b.col(i));
-                if (r.norm() > 1e-10) success = true;
-            }
-            if (success) {
-                if (bsize < maxCopies) {
-                    b.col(bsize) = r / r.norm();
-                    bsize++;
-                } else {
-                    bsize = nroots + 3;
-                    sigmaSize = nroots + 2;
-                    b.col(bsize - 1) = r / r.norm();
-                }
-            } else {
-                cout << "BREAKDOWN at iteration " << numIter
-                     << ", convergedRoot=" << convergedRoot << ", bsize=" << bsize
-                     << ", r.norm()=" << r.norm() << endl;
-                exit(0);
-            }
-        } else {
-            if (bsize < maxCopies) {
-              b.col(bsize) = r/r.norm();
-              bsize++;
-            } else {
-              bsize = nroots+3;
-              sigmaSize = nroots+2;
-              b.col(bsize-1) = r/r.norm();
-            }
-        }
+	for (int j=0; j<nroots; j++) {
+	  MatrixXx residual = r.col(j);
+          precondition(residual,diag,eigenvalues[j]);
+          for (int i=0; i<bsize; i++)
+            residual = residual - (b.col(i).adjoint()*residual)(0,0)*b.col(i)/(b.col(i).adjoint()*b.col(i));
+          if (residual.norm() < 1e-10) {
+              // if preconditioned r is in the subspace
+              // try adding random vectors
+              bool success = false;
+              for (int attempt = 0; attempt < 3 && !success; attempt++) {
+                  residual.setRandom();
+                  for (int i = 0; i < bsize; i++)
+                      residual = residual - (b.col(i).adjoint() * residual)(0, 0) * b.col(i) /
+                                  (b.col(i).adjoint() * b.col(i));
+                  if (residual.norm() > 1e-10) success = true;
+              }
+              if (success) {
+                  if (bsize < maxCopies) {
+                      b.col(bsize) = residual / residual.norm();
+                      bsize++;
+                  } else {
+                      bsize = 3*nroots + 1;
+                      sigmaSize = 3*nroots;
+                      b.col(bsize - 1) = residual / residual.norm();
+                  }
+              } else {
+                  cout << "BREAKDOWN at iteration " << numIter << endl;
+                  exit(0);
+              }
+          } else {
+              if (bsize < maxCopies) {
+                b.col(bsize) = residual/residual.norm();
+                bsize++;
+              } else {
+                bsize = 3*nroots + 1;
+                sigmaSize = 3*nroots;
+                b.col(bsize-1) = residual/residual.norm();
+              }
+          }
+        } // int j=0; j<nroots; j++
       } // commrank=0
   } // while
 } // end davidsonShifted

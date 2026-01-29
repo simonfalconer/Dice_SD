@@ -1165,7 +1165,7 @@ vector<double> SHCIbasics::DoVariational(vector<MatrixXx> &ci,
 
     // do the davidson calculation
     if (schd.davidsonShift != 0.0)
-      E0 = davidsonShifted(H, X0, diag, schd.nroots + 4, schd.davidsonTolLoose,
+      E0 = davidsonShifted(H, X0, diag, 5*schd.nroots, schd.davidsonTolLoose,
                     numIter, schd.outputlevel > 0, schd.davidsonShift - coreEbkp);
     else if (schd.DavidsonType == DIRECT)
       E0 = davidsonDirect(Hdirect, X0, diag, schd.nroots + 2,
@@ -1207,7 +1207,7 @@ vector<double> SHCIbasics::DoVariational(vector<MatrixXx> &ci,
            << endl;
 
       if (schd.davidsonShift != 0.0)
-        E0 = davidsonShifted(H, ci, diag, schd.nroots + 4,
+        E0 = davidsonShifted(H, ci, diag, 5*schd.nroots,
                             schd.davidsonTol, numIter, false, schd.davidsonShift - coreEbkp);
       else if (schd.DavidsonType == DIRECT)
         E0 = davidsonDirect(Hdirect, ci, diag, schd.nroots + 4,
